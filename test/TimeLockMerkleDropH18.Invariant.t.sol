@@ -2,9 +2,11 @@
 pragma solidity ^0.8.24;
 
 import {TimeLockMerkleDropH18} from "../src/TimeLockMerkleDropH18.sol";
-import {DropFixtures, RejectsEth} from "./utils/DropFixtures.sol";
+import {ClaimTree} from "./utils/ClaimTree.sol";
+import {RejectsEth} from "./utils/DropFixtures.sol";
+import {MerkleTreeLib} from "./utils/MerkleTreeLib.sol";
 
-contract DropHandler is DropFixtures {
+contract DropHandler is ClaimTree {
     TimeLockMerkleDropH18 private immutable drop;
     address private immutable refuser = address(new RejectsEth());
     address[3] private actors;
@@ -18,16 +20,21 @@ contract DropHandler is DropFixtures {
     // Revisit slots often, including adjacent bits on both sides of a word boundary.
     uint256[8] private indices = [uint256(0), 1, 254, 255, 256, 257, type(uint256).max - 1, type(uint256).max];
 
+    bytes32[] private leaves;
+
     struct FirstClaim {
         address claimant;
+        bytes32 leaf;
         uint256 timestamp;
     }
 
     mapping(uint256 => FirstClaim) private first;
+    mapping(bytes32 => bool) private spent;
     bool private claimMismatch;
 
-    constructor(TimeLockMerkleDropH18 vault) {
+    constructor(TimeLockMerkleDropH18 vault, bytes32[] memory leaves_) {
         drop = vault;
+        leaves = leaves_;
         actors = [makeAddr("alice"), makeAddr("bob"), OWNER];
         for (uint256 i; i < actors.length; ++i) {
             balances[i] = 100 ether;
@@ -78,21 +85,38 @@ contract DropHandler is DropFixtures {
         }
     }
 
-    function claim(uint8 actorSeed, uint8 indexSeed, bool valid) external {
+    function claim(uint8 actorSeed, uint8 indexSeed, uint8 leafSeed, uint8 kind) external {
         uint256 index = indices[indexSeed % indices.length];
         address who = actors[actorSeed % actors.length];
-        // For an empty proof OpenZeppelin compares the supplied hash directly to the root.
-        bytes32 leaf = valid ? MERKLE_ROOT : bytes32(0);
-        bytes4 expectedError;
-        if (block.timestamp < UNLOCK_AT) expectedError = TimeLockMerkleDropH18.NotYetUnlocked.selector;
-        else if (block.timestamp >= EXPIRES_AT) expectedError = TimeLockMerkleDropH18.DropExpired.selector;
-        else if (first[index].timestamp != 0) expectedError = TimeLockMerkleDropH18.AlreadyClaimed.selector;
-        else if (!valid) expectedError = TimeLockMerkleDropH18.InvalidProof.selector;
+        uint256 position = leafSeed % leaves.length;
+        bytes32 leaf = leaves[position];
+        bytes32[] memory proof = MerkleTreeLib.proof(leaves, position);
+        bool valid = true;
+        if (kind % 4 == 0) {
+            // What anyone can build from public data alone: the root as its own leaf.
+            (leaf, proof, valid) = (drop.MERKLE_ROOT(), _noProof(), false);
+        } else if (kind % 4 == 1) {
+            // A real leaf with another leaf's proof.
+            proof = MerkleTreeLib.proof(leaves, (position + 1) % leaves.length);
+            valid = false;
+        }
 
-        if (!_callMatches(who, 0, abi.encodeCall(drop.claim, (index, leaf, _noProof())), expectedError)) {
+        bytes4 expectedError;
+        if (block.timestamp < UNLOCK_AT) {
+            expectedError = TimeLockMerkleDropH18.NotYetUnlocked.selector;
+        } else if (block.timestamp >= EXPIRES_AT) {
+            expectedError = TimeLockMerkleDropH18.DropExpired.selector;
+        } else if (first[index].timestamp != 0 || spent[leaf]) {
+            expectedError = TimeLockMerkleDropH18.AlreadyClaimed.selector;
+        } else if (!valid) {
+            expectedError = TimeLockMerkleDropH18.InvalidProof.selector;
+        }
+
+        if (!_callMatches(who, 0, abi.encodeCall(drop.claim, (index, leaf, proof)), expectedError)) {
             claimMismatch = true;
         } else if (expectedError == bytes4(0)) {
-            first[index] = FirstClaim(who, block.timestamp);
+            first[index] = FirstClaim(who, leaf, block.timestamp);
+            spent[leaf] = true;
         }
     }
 
@@ -121,22 +145,28 @@ contract DropHandler is DropFixtures {
             assertEq(drop.isClaimed(index), claimed, "bitmap");
             (address who, bytes32 leaf, uint64 at) = drop.claimRecord(index);
             assertEq(who, expected.claimant, "claimant");
-            assertEq(leaf, claimed ? MERKLE_ROOT : bytes32(0), "leaf");
+            assertEq(leaf, expected.leaf, "leaf");
             assertEq(at, expected.timestamp, "timestamp");
         }
+        for (uint256 i; i < leaves.length; ++i) {
+            assertEq(drop.isLeafClaimed(leaves[i]), spent[leaves[i]], "spent leaf");
+        }
+        assertFalse(drop.isLeafClaimed(drop.MERKLE_ROOT()), "the root is not a leaf");
     }
 }
 
 /// forge-config: default.invariant.runs = 256
 /// forge-config: default.invariant.depth = 64
-contract TimeLockMerkleDropH18InvariantTest is DropFixtures {
+contract TimeLockMerkleDropH18InvariantTest is ClaimTree {
     TimeLockMerkleDropH18 private drop;
     DropHandler private handler;
 
     function setUp() public {
         vm.warp(UNLOCK_AT - 1);
-        drop = new TimeLockMerkleDropH18();
-        handler = new DropHandler(drop);
+        // Fewer leaves than the handler has indices, so spent leaves meet free indices often.
+        bytes32[] memory leaves;
+        (drop, leaves) = _deployWithLeaves(7);
+        handler = new DropHandler(drop, leaves);
         targetContract(address(handler));
     }
 

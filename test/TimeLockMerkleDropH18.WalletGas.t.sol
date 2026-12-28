@@ -2,7 +2,8 @@
 pragma solidity ^0.8.24;
 
 import {TimeLockMerkleDropH18} from "../src/TimeLockMerkleDropH18.sol";
-import {DropFixtures} from "./utils/DropFixtures.sol";
+import {ClaimTree} from "./utils/ClaimTree.sol";
+import {MerkleTreeLib} from "./utils/MerkleTreeLib.sol";
 import {WalletGas} from "./utils/WalletGas.sol";
 
 /// @dev The vault logs the sweep before it sends ETH. Log the receipt too, so the
@@ -18,12 +19,13 @@ contract SweepRecipient {
     }
 }
 
-contract TimeLockMerkleDropH18WalletGasTest is DropFixtures, WalletGas {
+contract TimeLockMerkleDropH18WalletGasTest is ClaimTree, WalletGas {
     TimeLockMerkleDropH18 private drop;
+    bytes32[] private leaves;
     address private user = makeAddr("depositor");
 
     function setUp() public {
-        drop = new TimeLockMerkleDropH18();
+        (drop, leaves) = _deployWithLeaves(5);
         vm.deal(user, 1 ether);
     }
 
@@ -33,10 +35,10 @@ contract TimeLockMerkleDropH18WalletGasTest is DropFixtures, WalletGas {
 
     function test_walletGas_claimInFreshAndOccupiedBitmapWords() public {
         vm.warp(UNLOCK_AT);
-        bytes memory data = abi.encodeCall(drop.claim, (255, MERKLE_ROOT, _noProof()));
+        bytes memory data = abi.encodeCall(drop.claim, (255, leaves[0], MerkleTreeLib.proof(leaves, 0)));
         assertSameAtWalletGas(user, address(drop), data);
 
-        drop.claim(0, MERKLE_ROOT, _noProof());
+        drop.claim(0, leaves[1], MerkleTreeLib.proof(leaves, 1));
         assertSameAtWalletGas(user, address(drop), data);
     }
 

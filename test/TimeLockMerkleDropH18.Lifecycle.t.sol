@@ -3,10 +3,11 @@ pragma solidity ^0.8.24;
 
 import {Vm} from "forge-std/Vm.sol";
 import {TimeLockMerkleDropH18} from "../src/TimeLockMerkleDropH18.sol";
-import {DropFixtures, RejectsEth} from "./utils/DropFixtures.sol";
+import {RejectsEth} from "./utils/DropFixtures.sol";
+import {ClaimTree} from "./utils/ClaimTree.sol";
 import {MerkleTreeLib} from "./utils/MerkleTreeLib.sol";
 
-contract TimeLockMerkleDropH18LifecycleTest is DropFixtures {
+contract TimeLockMerkleDropH18LifecycleTest is ClaimTree {
     address private alice = makeAddr("alice");
     address private bob = makeAddr("bob");
 
@@ -37,7 +38,7 @@ contract TimeLockMerkleDropH18LifecycleTest is DropFixtures {
     /// @dev Independent random indices almost never land in the same word. Vary one bit of
     /// the word number and one bit of the offset to exercise all four combinations.
     function testFuzz_bitmapWordAndOffsetAreIndependent(uint256 index, uint8 wordBit, uint8 offsetBit) public {
-        TimeLockMerkleDropH18 drop = new TimeLockMerkleDropH18();
+        (TimeLockMerkleDropH18 drop, bytes32[] memory leaves) = _deployWithLeaves(4);
         uint256 wordMask = uint256(1) << bound(wordBit, 8, 255);
         uint256 offsetMask = uint256(1) << bound(offsetBit, 0, 7);
         uint256 sameWord = index ^ offsetMask;
@@ -46,15 +47,17 @@ contract TimeLockMerkleDropH18LifecycleTest is DropFixtures {
 
         vm.warp(UNLOCK_AT);
         vm.prank(alice);
-        drop.claim(index, MERKLE_ROOT, _noProof());
+        drop.claim(index, leaves[0], MerkleTreeLib.proof(leaves, 0));
         assertFalse(drop.isClaimed(sameWord));
         assertFalse(drop.isClaimed(sameOffset));
 
         vm.startPrank(bob);
-        drop.claim(sameWord, MERKLE_ROOT, _noProof());
-        drop.claim(sameOffset, MERKLE_ROOT, _noProof());
+        drop.claim(sameWord, leaves[1], MerkleTreeLib.proof(leaves, 1));
+        drop.claim(sameOffset, leaves[2], MerkleTreeLib.proof(leaves, 2));
+        // An unused leaf with its own proof: only the claimed index can refuse it.
+        bytes32[] memory proof = MerkleTreeLib.proof(leaves, 3);
         vm.expectRevert(TimeLockMerkleDropH18.AlreadyClaimed.selector);
-        drop.claim(index, MERKLE_ROOT, _noProof());
+        drop.claim(index, leaves[3], proof);
         vm.stopPrank();
 
         assertTrue(drop.isClaimed(index));
