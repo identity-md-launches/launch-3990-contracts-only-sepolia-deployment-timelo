@@ -1,0 +1,10 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "TimeLockMerkleDropH18",
+      "constructorArgs": []
+    }
+  ],
+  "notes": "TimeLockMerkleDropH18 (TLMD18) is the standalone Hour 18 claim vault for cee.wtf on Sepolia. It records one claim per index from 2026-12-31 11:00 UTC until 2027-01-01 11:00 UTC (exclusive). Claims move no funds, mint no tokens and incur no protocol fees. The contract fixes the Merkle root, claim window and launch owner in code. Only that owner can sweep native ETH at or after expiry."
+}
